@@ -29,8 +29,11 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     const swUrl = new URL('sw.js', document.baseURI).href;
-    navigator.serviceWorker.register(swUrl, { scope: new URL('./', document.baseURI).pathname }).catch(() => {
-      /* العمل دون اتصال غير متاح — التطبيق يعمل بشكل طبيعي */
-    });
+    // updateViaCache: 'none' → يتأكد المتصفح من أحدث إصدار لـ sw.js مع كل زيارة دون ذاكرة HTTP وسيطة.
+    navigator.serviceWorker
+      .register(swUrl, { scope: new URL('./', document.baseURI).pathname, updateViaCache: 'none' })
+      .catch(() => {
+        /* العمل دون اتصال غير متاح — التطبيق يعمل بشكل طبيعي */
+      });
   });
 }

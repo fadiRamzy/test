@@ -159,3 +159,32 @@ jobs:
       - name: النشر إلى GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+
+      # فحص الصفحة المنشورة فعليًا (وليست المخرجات فقط): يجب أن تخدم مخرجات البناء
+      # تحت /test/assets/ ولا تشير إلى ملفات مصدر خام — وإلا فشل التشغيل بوضوح.
+      - name: التحقق من الموقع المباشر بعد النشر
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -uo pipefail
+          url="${PAGE_URL:-https://fadiramzy.github.io/test/}"
+          echo "التحقق من: $url"
+          for attempt in $(seq 1 36); do
+            body=$(curl -sS -m 20 "$url" || true)
+            if echo "$body" | grep -q '/src/'; then
+              echo "::error::الموقع المباشر يخدم الملفات الخام المصدرية (index.html غير المبني)"
+              exit 1
+            fi
+            if echo "$body" | grep -q 'assets/'; then
+              sw_status=$(curl -sS -o /dev/null -w '%{http_code}' -m 20 "${url}sw.js" || echo 000)
+              if [ "$sw_status" != "200" ]; then
+                echo "::warning::sw.js لم يُسترجع بعد (الحالة $sw_status)"
+              fi
+              echo "✔ الموقع المباشر يخدم مخرجات البناء (المحاولة $attempt)"
+              exit 0
+            fi
+            echo "المحاولة $attempt/36 — الصفحة لم تُحدَّث بعد"
+            sleep 5
+          done
+          echo "::error::الموقع المباشر لا يخدم مخرجات البناء بعد 3 دقائق من النشر"
+          exit 1
