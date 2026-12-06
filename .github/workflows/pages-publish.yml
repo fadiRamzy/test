@@ -21,7 +21,7 @@ jobs:
     name: تفعيل GitHub Pages
     runs-on: ubuntu-latest
     steps:
-      - name: التأكد من تفعيل الموقع (build_type: workflow)
+      - name: "التأكد من تفعيل الموقع (build_type: workflow)"
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
