@@ -1,0 +1,83 @@
+# آلية النشر (Publish) — تفعيل GitHub Pages ونشر نسخة الإنتاج في نقرة واحدة.
+#
+# الاستخدام: Actions → Publish → Run workflow.
+# يضمن هذا التدفق:
+#   1) أن موقع GitHub Pages مفعّل (build_type: workflow) — يعيد تفعيله إذا كان ملغى النشر.
+#   2) بناء التطبيق واختباراته ونشر المخرجات عبر GitHub Actions.
+#   3) التحقق من الصفحة المباشرة بعد النشر.
+# يعمل بدقة حتى مع تكرار النشر/إلغاء النشر المتكرر دون شاشة بيضاء.
+name: Publish
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  enable:
+    name: تفعيل GitHub Pages
+    runs-on: ubuntu-latest
+    steps:
+      - name: التأكد من تفعيل الموقع (build_type: workflow)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          API: ${{ github.api_url }}
+        run: |
+          set -uo pipefail
+          auth=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+
+          get_status=$(curl -sS -o /tmp/pages.json -w '%{http_code}' "${auth[@]}" "$API/repos/$REPO/pages" || true)
+          build_type=$(jq -r '.build_type // "none"' /tmp/pages.json 2>/dev/null || echo unknown)
+          echo "GET /pages -> $get_status (build_type=$build_type)"
+          cat /tmp/pages.json 2>/dev/null || true; echo
+
+          # محاولة التفعيل عبر API (POST). الحالات المقبولة: 201 تم الإنشاء، 204، 409 مفعّل مسبقًا.
+          post_status=$(curl -sS -o /tmp/post.json -w '%{http_code}' -X POST \
+            -H 'Content-Type: application/json' "${auth[@]}" \
+            -d '{"build_type":"workflow"}' "$API/repos/$REPO/pages" || true)
+          echo "POST /pages -> $post_status"
+          cat /tmp/post.json 2>/dev/null || true; echo
+
+          ok_post=0
+          case "$post_status" in 201|204|409) ok_post=1 ;; esac
+
+          if [ "$ok_post" != "1" ] && [ "$get_status" = "200" ] && [ "$build_type" = "workflow" ]; then
+            echo "::warning::تفعيل API غير متاح لهذا الرمز (الحالة $post_status) لكن الموقع مفعّل بالفعل — سيستمر النشر."
+          fi
+
+          if [ "$ok_post" = "1" ]; then
+            for attempt in $(seq 1 12); do
+              s=$(curl -sS -o /tmp/pages.json -w '%{http_code}' "${auth[@]}" "$API/repos/$REPO/pages" || true)
+              t=$(jq -r '.build_type // "none"' /tmp/pages.json 2>/dev/null || echo none)
+              echo "انتظار التفعيل ($attempt/12): GET $s build_type=$t"
+              if [ "$s" = "200" ] && [ "$t" = "workflow" ]; then
+                echo "✔ الموقع مفعّل (build_type: workflow)"
+                exit 0
+              fi
+              sleep 5
+            done
+            echo "::error::تم استدعاء التفعيل لكن الموقع لم يصبح جاهزًا خلال دقيقة"
+            exit 1
+          fi
+
+          # لم ينجح POST — هل الموقع مفعّل بالفعل؟
+          if [ "$get_status" = "200" ] && [ "$build_type" = "workflow" ]; then
+            echo "✔ الموقع مفعّل بالفعل (build_type: workflow)"
+            exit 0
+          fi
+
+          echo "::error::تعذر تفعيل GitHub Pages عبر API (POST -> $post_status). فعّله يدويًا: Settings → Pages → Build and deployment → Source: GitHub Actions، ثم أعد تشغيل تدفق Publish."
+          exit 1
+
+  deploy:
+    name: بناء ونشر
+    needs: enable
+    uses: ./.github/workflows/deploy.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
