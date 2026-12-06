@@ -33,10 +33,19 @@ function serviceWorkerPlugin(): Plugin {
         if (item) {
           content = item.type === 'chunk' ? item.code : item.source;
         } else {
-          try {
-            content = readFileSync(fileURLToPath(new URL('./public/' + f, import.meta.url)));
-          } catch {
-            content = f;
+          // ملفات خارج حزمة Rollup (public/ و index.html المصدر): تُقرأ من القرص.
+          const candidates = [
+            fileURLToPath(new URL('./public/' + f, import.meta.url)),
+            fileURLToPath(new URL('./' + f, import.meta.url)),
+          ];
+          content = f;
+          for (const candidate of candidates) {
+            try {
+              content = readFileSync(candidate);
+              break;
+            } catch {
+              /* جرّب المسار التالي */
+            }
           }
         }
         hash.update(f).update('\0').update(content).update('\0');
