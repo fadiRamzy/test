@@ -177,11 +177,24 @@ jobs:
               exit 1
             fi
             if echo "$body" | grep -q 'assets/'; then
-              sw_status=$(curl -sS -o /dev/null -w '%{http_code}' -m 20 "${url}sw.js" || echo 000)
-              if [ "$sw_status" != "200" ]; then
-                echo "::warning::sw.js لم يُسترجع بعد (الحالة $sw_status)"
+              echo "✔ الصفحة تخدم مخرجات البناء (المحاولة $attempt)"
+              # يجب أن يعمل عامل الخدمة وأن تُحمَّل أصول مُهشّرة فعليًا
+              sw_body=$(curl -sS -m 20 "${url}sw.js" || true)
+              if ! echo "$sw_body" | grep -q 'roms-assets-'; then
+                echo "::error::sw.js مفقود أو غير صالح في الموقع المباشر"
+                exit 1
               fi
-              echo "✔ الموقع المباشر يخدم مخرجات البناء (المحاولة $attempt)"
+              asset=$(echo "$body" | grep -oE 'assets/[A-Za-z0-9._-]+\.js' | head -1)
+              asset_code=$(curl -sS -o /dev/null -w '%{http_code}' -m 20 "${url}${asset}" || echo 000)
+              if [ "$asset_code" != "200" ]; then
+                echo "::error::الأصل المُهشّر ${asset} لا يُسترجع (الحالة $asset_code)"
+                exit 1
+              fi
+              echo "✔ sw.js يعمل (${url}sw.js) و الأصل ${asset} → ${asset_code}"
+              # تشخيص التخزين المؤقت للمتصفح (ترويسات الاستجابة)
+              echo "== ترويسات ${url} =="; curl -sSI -m 20 "$url" | grep -iE 'HTTP/|cache-control|etag|last-modified|vary|content-type' || true
+              echo "== ترويسات ${url}sw.js =="; curl -sSI -m 20 "${url}sw.js" | grep -iE 'HTTP/|cache-control|etag|last-modified|vary|content-type' || true
+              echo "== ترويسات ${url}${asset} =="; curl -sSI -m 20 "${url}${asset}" | grep -iE 'HTTP/|cache-control|etag|last-modified|vary|content-type' || true
               exit 0
             fi
             echo "المحاولة $attempt/36 — الصفحة لم تُحدَّث بعد"
