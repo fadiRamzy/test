@@ -1,0 +1,23 @@
+# ⚠️ ملف حرس النشر (Deployment guard) — اقرأ هذا التعليق قبل أي تعديل.
+#
+# يُنشر هذا الموقع حصريًا عبر GitHub Actions:
+#   .github/workflows/deploy.yml → vite build → actions/upload-pages-artifact → actions/deploy-pages
+# وهو يبني التطبيق فعليًا (Vite) إلى مجلد dist ويقوم بنشره تحت /test/.
+#
+# سبب المشكلة السابقة (الشاشة البيضاء البيضاء): كانت إعدادات GitHub Pages
+# «Deploy from a branch»، فكان نظام GitHub القديم (Jekyll) ينشر الملفات الخام
+# للمستودع عند كل عملية نشر — و index.html الخام يشير إلى /src/delinquency/main.tsx
+# (ملف TypeScript لا يستطيع المتصفح تنفيذه وخارج مسار /test/)، فتختفي الواجهة
+# وتظهر صفحة بيضاء تُطمس النشر الصحيح المبني.
+#
+# هذا الملف يجعل بناء Jekyll القديم (pages build and deployment) يفشل فورًا
+# عند قراءة الإعدادات، فلا يمكن أبدًا أن يُنشر المحتوى الخام فوق النشر الصحيح.
+# حسب توثيق GitHub وسلوكه الموثّق: عند فشل بناء Pages يُلغى نشره ويبقى آخر
+# نشر ناجح (مخرجات البناء من GitHub Actions) على الهواء دون تأثر.
+#
+# الإجراء الموصى به لإيقاف تشغيلات Jekyll المزعجة نهائيًا (وتلك الفحوصات الحمراء):
+#   Settings → Pages → Build and deployment → Source: GitHub Actions
+# عندها يتجاهل GitHub هذا الملف تمامًا ولا يُطلق بناء Jekyll إطلاقًا.
+#
+# السطر الأخير غير مكتمل عمدًا (YAML غير صالح) ليتوقف البناء فورًا — لا تصحّحه.
+legacy_build_guard: "تعطيل بناء Jekyll القديم عن قصد — لا تنشر الملفات الخام

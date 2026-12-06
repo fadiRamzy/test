@@ -1,7 +1,7 @@
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { createHash } from 'node:crypto';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -9,6 +9,9 @@ import { fileURLToPath } from 'node:url';
  * يولّد ملف عامل الخدمة (Service Worker) بعد البناء مع قائمة أصول مُهشّرة،
  * بحيث تعمل النسخة المبنية بالكامل دون اتصال، وتحت أي مسار فرعي على GitHub Pages.
  * لا يتم تخزين أي سجلات عمل في الـ Cache — فقط أصول التطبيق.
+ *
+ * إصدار الـ Cache يُحسب من محتوى الملفات الفعلي (وليس أسمائها فقط)،
+ * فتضمن أي نسخة نشر جديدة تدويرًا كاملاً للذاكرة المؤقتة واستبدال الأصول القديمة.
  */
 function serviceWorkerPlugin(): Plugin {
   return {
@@ -20,7 +23,25 @@ function serviceWorkerPlugin(): Plugin {
       );
       files.push('index.html', 'favicon-delinquency.svg', 'manifest.webmanifest', '.nojekyll');
       const list = Array.from(new Set(files)).sort();
-      const version = createHash('sha256').update(list.join('|')).digest('hex').slice(0, 12);
+
+      // بصمة المحتوى: أي تغيير في أي أصل (بما فيه index.html والملفات الثابتة)
+      // يغيّر VERSION → sw.js يتغير → المتصفح يثبّت نسخة جديدة ويستبدل الذاكرة بالكامل.
+      const hash = createHash('sha256');
+      for (const f of list) {
+        const item = bundle[f];
+        let content: string | Uint8Array;
+        if (item) {
+          content = item.type === 'chunk' ? item.code : item.source;
+        } else {
+          try {
+            content = readFileSync(fileURLToPath(new URL('./public/' + f, import.meta.url)));
+          } catch {
+            content = f;
+          }
+        }
+        hash.update(f).update('\0').update(content).update('\0');
+      }
+      const version = hash.digest('hex').slice(0, 12);
 
       const source = `/* عامل الخدمة — يُولَّد آليًا أثناء البناء. لا تُخزَّن سجلات العمل هنا. */
 const VERSION = ${JSON.stringify(version)};
@@ -28,16 +49,17 @@ const CACHE = 'roms-assets-' + VERSION;
 const BASE = new URL('./', self.location.href).href;
 const ASSETS = ${JSON.stringify(list)};
 
+// التثبيت: إذا فشل تخزين أي أصل يُرفض التثبيت وتبقى النسخة السابقة تعمل بذاكرتها سليمة.
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE)
       .then((cache) => cache.addAll(ASSETS.map((f) => new URL(f, BASE).href)))
-      .then(() => self.skipWaiting())
-      .catch(() => self.skipWaiting()),
+      .then(() => self.skipWaiting()),
   );
 });
 
+// التفعيل: حذف ذاكرات الإصدارات السابقة فورًا — كل نشر جديد يستبدل الأصول القديمة.
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches
@@ -54,16 +76,21 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // مطابقة تتجاهل ترويسة Vary (خوادم المضيف قد تضيف Vary: Accept-Encoding)
-  const matchCached = async (target) => {
+  // مطابقة داخل ذاكرة الإصدار الحالي (تتجاهل ترويسة Vary التي يضيفها المضيف)
+  const matchCurrent = async (target) => {
     const cache = await caches.open(CACHE);
     return (await cache.match(target, { ignoreVary: true })) || (await cache.match(target));
   };
 
-  // التنقل: الشبكة أولًا ثم النسخة المخزنة (يدعم المسارات الفرعية على GitHub Pages)
+  // مطابقة في أي ذاكرة متبقية (احتياطية أثناء انتقال التحكم بين الإصدارات)
+  const matchAny = async (target) =>
+    (await caches.match(target, { ignoreVary: true })) || (await caches.match(target));
+
+  // التنقل: الشبكة أولًا مع تجاوز ذاكرة HTTP (cache: 'no-cache') حتى لا تُخدم
+  // نسخة HTML قديمة تشير إلى أصول محذوفة بعد نشر جديد (سبب شاشة بيضاء متكررة).
   if (request.mode === 'navigate') {
     event.respondWith(
-      fetch(request)
+      fetch(new Request(request, { cache: 'no-cache' }))
         .then((response) => {
           if (response.ok) {
             const copy = response.clone();
@@ -73,9 +100,11 @@ self.addEventListener('fetch', (event) => {
         })
         .catch(async () => {
           const cached =
-            (await matchCached(request)) ||
-            (await matchCached(new URL('index.html', BASE).href)) ||
-            (await matchCached(new URL('./', BASE).href));
+            (await matchCurrent(request)) ||
+            (await matchCurrent(new URL('index.html', BASE).href)) ||
+            (await matchCurrent(new URL('./', BASE).href)) ||
+            (await matchAny(request)) ||
+            (await matchAny(new URL('index.html', BASE).href));
           return (
             cached ||
             new Response('غير متصل بالإنترنت — افتح التطبيق مرة واحدة وأنت متصل لتخزين أصوله.', {
@@ -88,10 +117,10 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // الأصول: من الذاكرة المؤقتة أولًا
+  // الأصول: من الذاكرة المؤقتة أولًا، ثم الشبكة، ثم أي ذاكرة متبقية.
   event.respondWith(
     (async () => {
-      const cached = await matchCached(request);
+      const cached = await matchCurrent(request);
       if (cached) return cached;
       try {
         const response = await fetch(request);
@@ -101,7 +130,7 @@ self.addEventListener('fetch', (event) => {
         }
         return response;
       } catch {
-        const late = await matchCached(request);
+        const late = (await matchAny(request)) || (await matchCurrent(request));
         if (late) return late;
         return new Response('', { status: 504 });
       }
